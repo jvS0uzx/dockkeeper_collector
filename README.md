@@ -1,11 +1,95 @@
 # dockkeeper_collector
 
 [![CI](https://github.com/jvS0uzx/dockkeeper_collector/actions/workflows/ci.yml/badge.svg)](https://github.com/jvS0uzx/dockkeeper_collector/actions/workflows/ci.yml)
+![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+[![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-green)](LICENSE)
 
 Agente de inventário de rede que roda dentro de cada unidade, varre a LAN local
 e faz push do que encontrou — quais máquinas estão ligadas, com que nome, MAC e
 portas abertas — para o painel central
 [DockKeeper](https://github.com/jvS0uzx/dock_keeper).
+
+Escrito em Go, com uma única dependência externa (`gosnmp`, para o SNMP).
+
+## Sumário
+
+1. [O que ele faz](#o-que-ele-faz)
+2. [Início rápido](#início-rápido)
+3. [Por que existe](#por-que-existe)
+4. [O fluxo](#o-fluxo)
+5. [Modelo de ameaça](#modelo-de-ameaça)
+6. [Como varre](#como-varre)
+7. [O que o painel faz com o envio](#o-que-o-painel-faz-com-o-envio)
+8. [Instalação](#instalação)
+9. [Configuração](#configuração)
+10. [SNMP](#snmp)
+11. [Descontinuado: token compartilhado](#descontinuado-token-compartilhado)
+12. [Testes](#testes)
+13. [Contribuindo](#contribuindo)
+14. [Licença](#licença)
+
+## O que ele faz
+
+- Varre por TCP connect as faixas privadas de `COLLECTOR_CIDRS`, a cada 15
+  minutos por padrão, numa lista curta de portas comuns.
+- Completa cada host ligado com o MAC do cache ARP do kernel e o nome por DNS
+  reverso.
+- Envia o inventário para o painel em `POST /api/ingest/inventory`, com uma
+  credencial própria do dispositivo, obtida no primeiro boot em troca de um
+  convite de uso único.
+- Com `SNMP_TARGETS` preenchido, lê por SNMP v2c as interfaces de switches,
+  roteadores e firewalls e envia tráfego, erros e descartes por porta para
+  `POST /api/ingest/network-metrics`.
+- Recusa subir sem as variáveis obrigatórias, com painel remoto em `http://` ou
+  com alvo SNMP fora da rede privada. Faixa de varredura pública ou maior que
+  `/16` é registrada no log e ignorada.
+- Roda como serviço (`DynamicUser=yes`, sem privilégio) ou uma vez só, por cron,
+  com `COLLECTOR_ONCE=true`.
+
+## Início rápido
+
+Precisa de Go 1.26 ou superior para compilar (o `go.mod` declara `go 1.26.5`),
+de uma máquina Linux com systemd na rede da unidade e de um painel DockKeeper
+com a unidade já cadastrada na tela Unidades.
+
+1. No painel, um admin global emite o convite na tela Dispositivos: tipo
+   "Coletor de rede", unidade de destino, "Emitir convite". O convite aparece
+   uma vez só, vale 24 horas e é de uso único.
+2. Na máquina da unidade, compile e instale:
+
+   ```bash
+   git clone https://github.com/jvS0uzx/dockkeeper_collector.git
+   cd dockkeeper_collector
+   go build -ldflags "-X main.Version=1.0.0" -o collector ./cmd/collector
+
+   sudo cp collector /usr/local/bin/dockkeeper-collector
+   sudo cp deploy/dockkeeper-collector.service /etc/systemd/system/
+   sudo cp deploy/collector.env.exemplo /etc/dockkeeper-collector.env
+   sudo chmod 600 /etc/dockkeeper-collector.env
+   ```
+
+3. Em `/etc/dockkeeper-collector.env`, preencha pelo menos:
+
+   ```env
+   COLLECTOR_SERVER_URL="https://painel.exemplo.com"
+   COLLECTOR_SITE="matriz"
+   COLLECTOR_CIDRS="192.168.0.0/24"
+   COLLECTOR_ENROLL_TOKEN="<convite do passo 1>"
+   ```
+
+4. Suba o serviço e acompanhe o log:
+
+   ```bash
+   sudo systemctl enable --now dockkeeper-collector
+   journalctl -u dockkeeper-collector -f
+   ```
+
+   No primeiro boot aparece `enrollment concluido (device=... unidade=...)`; a
+   partir daí `COLLECTOR_ENROLL_TOKEN` pode sair do arquivo. Cada ciclo registra
+   `varredura: N hosts em ...`.
+
+O detalhe de cada passo está em [Instalação](#instalação) e
+[Configuração](#configuração).
 
 ## Por que existe
 
@@ -467,6 +551,14 @@ Para migrar: emita um convite do tipo coletor para a unidade, coloque-o em
 go test -race ./...
 ```
 
+O CI roda em todo push para `main` e em todo pull request: `gofmt` com
+conferência da saída, `go vet`, `go build`, `go test -race`, um build com
+`-X main.Version=0.0.0-ci` que confere a saída de `--version`, e `gitleaks` na
+árvore e no histórico. As actions são fixadas por SHA e o download do
+`gitleaks` é conferido por SHA-256; o script
+[`.github/scripts/confere-ci-fixado.sh`](.github/scripts/confere-ci-fixado.sh)
+falha o CI se uma das duas regras for quebrada.
+
 ## Contribuindo
 
 - [Como contribuir](CONTRIBUTING.md): comandos do CI, regras do código e o
@@ -478,4 +570,4 @@ go test -race ./...
 
 ## Licença
 
-MIT — ver [LICENSE](LICENSE).
+[MIT](LICENSE). Feito por João Vitor Bomfim de Souza ([@jvS0uzx](https://github.com/jvS0uzx)).
